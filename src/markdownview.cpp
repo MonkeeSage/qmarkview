@@ -37,7 +37,10 @@ constexpr qreal QuoteIndent = 1.2;      // per nesting level
 constexpr qreal QuoteBarWidth = 0.18;
 
 // Heading font sizes relative to the body text, for levels 1-6.
-constexpr std::array<qreal, 6> HeadingScale = {1.5, 1.3, 1.15, 1.0, 0.9, 0.85};
+constexpr std::array<qreal, 6> HeadingScale = {2.0, 1.6, 1.3, 1.15, 1.0, 0.9};
+// Heavier than the importer's Bold. Fonts without this weight fall back to
+// the nearest one they have.
+constexpr QFont::Weight HeadingWeight = QFont::Black;
 
 // Zoom limit for the body font size, relative to the unzoomed size.
 constexpr qreal MaxZoomFactor = 6.0;
@@ -614,6 +617,7 @@ void MarkdownView::applyStyles()
             // merged over: replace each fragment's format.
             const auto resize = [&font](QTextCharFormat cf) {
                 cf.clearProperty(QTextFormat::FontSizeAdjustment);
+                cf.setFontWeight(HeadingWeight);
                 if (font.pointSizeF() > 0)
                     cf.setFontPointSize(font.pointSizeF());
                 else
