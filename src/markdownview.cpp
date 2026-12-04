@@ -18,6 +18,7 @@
 #include <QTextLayout>
 #include <QTextList>
 #include <QTextTable>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <array>
@@ -38,13 +39,17 @@ constexpr qreal QuoteBarWidth = 0.18;
 // Heading font sizes relative to the body text, for levels 1-6.
 constexpr std::array<qreal, 6> HeadingScale = {1.5, 1.3, 1.15, 1.0, 0.9, 0.85};
 
+// Zoom limit for the body font size, relative to the unzoomed size.
+constexpr qreal MaxZoomFactor = 6.0;
+constexpr int WheelStep = 120; // QWheelEvent angle delta of one wheel notch
+
 constexpr qreal CodeBlockRadius = 4.0;
 constexpr qreal LanguageLabelScale = 0.8;
 
 // Colors, as a blend from the palette's base color towards its text color.
 constexpr qreal CodeBackgroundMix = 0.05;
 constexpr qreal CodeBorderMix = 0.15;
-constexpr qreal InlineCodeBackgroundMix = 0.08;
+constexpr qreal InlineCodeBackgroundMix = 0.13;
 constexpr qreal QuoteBarMix = 0.25;
 constexpr qreal LanguageLabelMix = 0.5;
 
@@ -257,14 +262,121 @@ void MarkdownView::setSettings(const Settings::Values &settings)
     const bool restyle = fontsChanged || settings.blockSpacing != m_settings.blockSpacing;
     m_settings = settings;
     if (fontsChanged) {
-        // QTextEdit makes the widget font the document's default font. An
-        // empty QFont resolves nothing, so the system font is inherited again.
-        setFont(Settings::parseFont(m_settings.bodyFont).value_or(QFont()));
+        const bool wasZoomed = isZoomed();
+        m_zoomSteps = std::min(m_zoomSteps, maxZoomSteps());
+        applyFont();
+        if (isZoomed() || wasZoomed)
+            emit zoomChanged(); // the limits moved with the font size
     }
     if (restyle && m_markdown)
         showMarkdown(*m_markdown, true);
     else
         updatePageMargins(viewport()->width());
+}
+
+QFont MarkdownView::baseFont() const
+{
+    // An empty QFont resolves nothing, so the system font is inherited.
+    return Settings::parseFont(m_settings.bodyFont).value_or(QFont());
+}
+
+qreal MarkdownView::fontSize(const QFont &font)
+{
+    return font.pointSizeF() > 0 ? font.pointSizeF() : font.pixelSize();
+}
+
+int MarkdownView::maxZoomSteps() const
+{
+    return static_cast<int>(std::floor(fontSize(baseFont()) * (MaxZoomFactor - 1)));
+}
+
+bool MarkdownView::canZoomIn() const
+{
+    return m_zoomSteps < maxZoomSteps();
+}
+
+bool MarkdownView::canZoomOut() const
+{
+    return m_zoomSteps > 0;
+}
+
+void MarkdownView::zoom(int steps)
+{
+    setZoomSteps(std::clamp(m_zoomSteps + steps, 0, maxZoomSteps()));
+}
+
+void MarkdownView::resetZoom()
+{
+    setZoomSteps(0);
+}
+
+void MarkdownView::setZoomSteps(int steps)
+{
+    if (steps == m_zoomSteps)
+        return;
+
+    // Keep the text at the top of the view in place. Capture it before the
+    // font changes, which already relayouts the document. The document is
+    // rebuilt from the same source, so character positions stay the same.
+    const QTextCursor top = cursorForPosition(QPoint(0, 0));
+    const int position = top.position();
+    const int offset = cursorRect(top).top();
+    const bool atTop = verticalScrollBar()->value() == 0;
+    const int hpos = horizontalScrollBar()->value();
+
+    m_zoomSteps = steps;
+    applyFont();
+    if (m_markdown)
+        showMarkdown(*m_markdown);
+    else
+        updatePageMargins(viewport()->width());
+
+    if (!atTop) {
+        QTextCursor cursor(document());
+        cursor.setPosition(std::min(position, document()->characterCount() - 1));
+        QScrollBar *vbar = verticalScrollBar();
+        vbar->setValue(vbar->value() + cursorRect(cursor).top() - offset);
+    }
+    horizontalScrollBar()->setValue(hpos);
+    emit zoomChanged();
+}
+
+void MarkdownView::applyFont()
+{
+    // QTextEdit makes the widget font the document's default font. Unzoomed,
+    // set the font as configured so an unset system font stays inherited.
+    QFont font = baseFont();
+    if (m_zoomSteps != 0) {
+        const qreal size = fontSize(font) + m_zoomSteps;
+        if (font.pointSizeF() > 0)
+            font.setPointSizeF(size);
+        else
+            font.setPixelSize(qRound(size));
+    }
+    setFont(font);
+}
+
+qreal MarkdownView::zoomFactor() const
+{
+    const qreal base = fontSize(baseFont());
+    return base > 0 ? (base + m_zoomSteps) / base : 1.0;
+}
+
+void MarkdownView::wheelEvent(QWheelEvent *event)
+{
+    if (!(event->modifiers() & Qt::ControlModifier)) {
+        m_wheelDelta = 0;
+        QTextBrowser::wheelEvent(event);
+        return;
+    }
+
+    // High-resolution wheels and touchpads send fractions of a notch.
+    m_wheelDelta += event->angleDelta().y();
+    const int steps = m_wheelDelta / WheelStep;
+    m_wheelDelta -= steps * WheelStep;
+    if (steps != 0)
+        zoom(steps);
+    event->accept();
 }
 
 void MarkdownView::showMarkdown(const QString &text, bool keepScrollPosition)
@@ -276,6 +388,9 @@ void MarkdownView::showMarkdown(const QString &text, bool keepScrollPosition)
 
     m_updatingDocument = true;
     m_markdown = text;
+    // The cached positions belong to the old document. Replacing it can show
+    // or hide a scroll bar, and the resulting resize would fit images at them.
+    clearStyleCache();
     document()->setMarkdown(text, QTextDocument::MarkdownDialectGitHub);
     applyStyles();
     m_updatingDocument = false;
@@ -600,11 +715,14 @@ void MarkdownView::applyMonoFont(const QList<TextRange> &codeLines)
     if (font->italic())
         family.setFontItalic(true);
 
+    // Zoom the monospace font in proportion to the body font.
     QTextCharFormat sized = family;
+    const qreal zoom = zoomFactor();
     if (font->pointSizeF() > 0)
-        sized.setFontPointSize(font->pointSizeF());
+        sized.setFontPointSize(std::max(1.0, font->pointSizeF() * zoom));
     else
-        sized.setProperty(QTextFormat::FontPixelSize, font->pixelSize());
+        sized.setProperty(QTextFormat::FontPixelSize,
+                          std::max(1, qRound(font->pixelSize() * zoom)));
 
     QTextCursor cursor(document());
     for (const TextRange &range : codeLines) {

@@ -190,6 +190,37 @@ void MainWindow::createActions()
     // action from the settings doesn't loop back.
     connect(m_narrowColumnAction, &QAction::triggered, m_settings, &Settings::setNarrowColumn);
 
+    // Plain keys work as well, since the view is read-only. Platform zoom keys
+    // may repeat the Ctrl ones; a sequence listed twice would be ambiguous.
+    const auto zoomShortcuts = [](QList<QKeySequence> keys, QKeySequence::StandardKey standard) {
+        for (const QKeySequence &key : QKeySequence::keyBindings(standard)) {
+            if (!keys.contains(key))
+                keys.append(key);
+        }
+        return keys;
+    };
+
+    m_zoomInAction = new QAction(QIcon::fromTheme(QStringLiteral("zoom-in")), tr("Zoom &In"), this);
+    m_zoomInAction->setShortcuts(zoomShortcuts(
+            {QKeySequence(Qt::Key_Equal), QKeySequence(Qt::Key_Plus),
+             QKeySequence(Qt::CTRL | Qt::Key_Equal), QKeySequence(Qt::CTRL | Qt::Key_Plus)},
+            QKeySequence::ZoomIn));
+    connect(m_zoomInAction, &QAction::triggered, this, [this] { m_viewer->zoom(1); });
+
+    m_zoomOutAction =
+            new QAction(QIcon::fromTheme(QStringLiteral("zoom-out")), tr("Zoom &Out"), this);
+    m_zoomOutAction->setShortcuts(
+            zoomShortcuts({QKeySequence(Qt::Key_Minus), QKeySequence(Qt::CTRL | Qt::Key_Minus)},
+                          QKeySequence::ZoomOut));
+    connect(m_zoomOutAction, &QAction::triggered, this, [this] { m_viewer->zoom(-1); });
+
+    m_resetZoomAction =
+            new QAction(QIcon::fromTheme(QStringLiteral("zoom-original")), tr("&Reset Zoom"), this);
+    m_resetZoomAction->setShortcuts({QKeySequence(Qt::Key_0), QKeySequence(Qt::CTRL | Qt::Key_0)});
+    connect(m_resetZoomAction, &QAction::triggered, m_viewer, &MarkdownView::resetZoom);
+    connect(m_viewer, &MarkdownView::zoomChanged, this, &MainWindow::updateZoomActions);
+    updateZoomActions();
+
     m_aboutAction = new QAction(QIcon::fromTheme(QStringLiteral("help-about")),
                                 tr("&About QMarkView"), this);
     m_aboutAction->setMenuRole(QAction::AboutRole);
@@ -219,6 +250,10 @@ void MainWindow::createMenus()
     editMenu->addAction(m_selectAllAction);
 
     QMenu *viewMenu = menuBar()->addMenu(tr("&View"));
+    viewMenu->addAction(m_zoomInAction);
+    viewMenu->addAction(m_zoomOutAction);
+    viewMenu->addAction(m_resetZoomAction);
+    viewMenu->addSeparator();
     viewMenu->addAction(m_narrowColumnAction);
 
     QMenu *helpMenu = menuBar()->addMenu(tr("&Help"));
@@ -229,6 +264,13 @@ void MainWindow::createMenus()
 void MainWindow::updateActions()
 {
     m_reloadAction->setEnabled(m_source == Source::File);
+}
+
+void MainWindow::updateZoomActions()
+{
+    m_zoomInAction->setEnabled(m_viewer->canZoomIn());
+    m_zoomOutAction->setEnabled(m_viewer->canZoomOut());
+    m_resetZoomAction->setEnabled(m_viewer->isZoomed());
 }
 
 void MainWindow::applySettings()

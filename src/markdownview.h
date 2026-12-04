@@ -28,10 +28,24 @@ public:
     // Replaces the document with the rendered Markdown text.
     void showMarkdown(const QString &text, bool keepScrollPosition = false);
 
+    // Zoom in steps of one font size unit (point, or pixel for pixel-sized
+    // fonts) relative to the body font, between its unzoomed size and 6 times
+    // that. Ctrl+wheel zooms too. The zoom survives font changes in the
+    // settings and is clamped to the new font's range.
+    void zoom(int steps);
+    void resetZoom();
+    bool canZoomIn() const;
+    bool canZoomOut() const;
+    bool isZoomed() const { return m_zoomSteps != 0; }
+
+signals:
+    void zoomChanged();
+
 protected:
     void changeEvent(QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
 
 private:
     struct CodeBlockRange
@@ -74,6 +88,12 @@ private:
 
     void applyStyles();
     void clearStyleCache();
+    QFont baseFont() const;
+    static qreal fontSize(const QFont &font);
+    int maxZoomSteps() const;
+    void setZoomSteps(int steps);
+    void applyFont();
+    qreal zoomFactor() const;
     void updatePageMargins(int viewportWidth);
     void collectImages();
     void fitImages(int viewportWidth);
@@ -89,6 +109,8 @@ private:
     Settings::Values m_settings;
     std::optional<QString> m_markdown; // source of the current document, if any
     bool m_updatingDocument = false;
+    int m_zoomSteps = 0;
+    int m_wheelDelta = 0; // Ctrl+wheel angle not yet turned into zoom steps
     qreal m_codePadding = 0;
     qreal m_quoteIndent = 0;
     qreal m_quoteBarWidth = 0;
