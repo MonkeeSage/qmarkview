@@ -1,0 +1,5 @@
+/build*/
+/.tmp-claude/
+/.cache/
+CMakeLists.txt.user*
+compile_commands.json

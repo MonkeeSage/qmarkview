@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=QMarkView
+GenericName=Markdown Viewer
+Comment=View Markdown documents
+Exec=qmarkview %f
+Icon=text-markdown
+Terminal=false
+Categories=Qt;Office;Viewer;
+MimeType=text/markdown;text/x-markdown;
+Keywords=markdown;md;viewer;
