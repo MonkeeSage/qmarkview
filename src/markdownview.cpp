@@ -1,9 +1,14 @@
 #include "markdownview.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QBuffer>
 #include <QFontDatabase>
+#include <QImage>
+#include <QImageReader>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPixmap>
+#include <QResizeEvent>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -11,6 +16,7 @@
 #include <QTextFragment>
 #include <QTextFrame>
 #include <QTextLayout>
+#include <QTextList>
 #include <QTextTable>
 
 #include <algorithm>
@@ -28,13 +34,6 @@ constexpr qreal HeadingSpacingBelow = 0.35;
 constexpr qreal CodeBlockPadding = 0.6; // inside the box
 constexpr qreal QuoteIndent = 1.2;      // per nesting level
 constexpr qreal QuoteBarWidth = 0.18;
-// Code blocks and block quotes are set apart by a blank line, whether or not
-// the source has one.
-constexpr qreal BlockSpacing = 1.0;
-
-// Page margins around the whole document, in pixels.
-constexpr qreal DocumentMarginVertical = 20;
-constexpr qreal DocumentMarginHorizontal = 40;
 
 // Heading font sizes relative to the body text, for levels 1-6.
 constexpr std::array<qreal, 6> HeadingScale = {1.5, 1.3, 1.15, 1.0, 0.9, 0.85};
@@ -120,6 +119,38 @@ bool isBlankFiller(const QTextBlock &block)
     const QTextBlockFormat format = block.blockFormat();
     return block.length() <= 1 && format.headingLevel() == 0 && !block.textList()
             && hasNoVerticalMargins(format);
+}
+
+// Size of an image as the source specifies it, or else as stored on disk.
+QSizeF naturalImageSize(QTextDocument *doc, const QTextImageFormat &format)
+{
+    QSizeF size;
+    const QVariant resource = doc->resource(QTextDocument::ImageResource, QUrl(format.name()));
+    switch (resource.typeId()) {
+    case QMetaType::QImage:
+        size = resource.value<QImage>().size();
+        break;
+    case QMetaType::QPixmap:
+        size = resource.value<QPixmap>().size();
+        break;
+    case QMetaType::QByteArray: {
+        // QTextBrowser loads local files as raw bytes; read just the header.
+        QByteArray data = resource.toByteArray();
+        QBuffer buffer(&data);
+        size = QImageReader(&buffer).size();
+        break;
+    }
+    default:
+        break;
+    }
+
+    if (format.width() > 0 && format.height() > 0)
+        return {format.width(), format.height()};
+    if (format.width() > 0 && !size.isEmpty())
+        return {format.width(), size.height() * format.width() / size.width()};
+    if (format.height() > 0 && !size.isEmpty())
+        return {size.width() * format.height() / size.height(), format.height()};
+    return size;
 }
 
 int quoteLevel(const QTextBlock &block)
@@ -212,18 +243,137 @@ MarkdownView::MarkdownView(QWidget *parent)
     // Format-only changes, like the syntax highlighter's, keep the counts equal.
     connect(document(), &QTextDocument::contentsChange, this,
             [this](int, int charsRemoved, int charsAdded) {
-                if (!m_updatingDocument && charsRemoved != charsAdded)
+                if (!m_updatingDocument && charsRemoved != charsAdded) {
                     clearStyleCache();
+                    m_markdown.reset();
+                }
             });
 }
 
-void MarkdownView::showMarkdown(const QString &text)
+void MarkdownView::setSettings(const Settings::Values &settings)
 {
+    const bool fontsChanged =
+            settings.bodyFont != m_settings.bodyFont || settings.monoFont != m_settings.monoFont;
+    const bool restyle = fontsChanged || settings.blockSpacing != m_settings.blockSpacing;
+    m_settings = settings;
+    if (fontsChanged) {
+        // QTextEdit makes the widget font the document's default font. An
+        // empty QFont resolves nothing, so the system font is inherited again.
+        setFont(Settings::parseFont(m_settings.bodyFont).value_or(QFont()));
+    }
+    if (restyle && m_markdown)
+        showMarkdown(*m_markdown, true);
+    else
+        updatePageMargins(viewport()->width());
+}
+
+void MarkdownView::showMarkdown(const QString &text, bool keepScrollPosition)
+{
+    QScrollBar *vbar = verticalScrollBar();
+    QScrollBar *hbar = horizontalScrollBar();
+    const int vpos = vbar->value();
+    const int hpos = hbar->value();
+
     m_updatingDocument = true;
+    m_markdown = text;
     document()->setMarkdown(text, QTextDocument::MarkdownDialectGitHub);
     applyStyles();
     m_updatingDocument = false;
+
+    if (keepScrollPosition) {
+        vbar->setValue(vpos);
+        hbar->setValue(hpos);
+    }
     viewport()->update();
+}
+
+void MarkdownView::updatePageMargins(int viewportWidth)
+{
+    QTextDocument *doc = document();
+    qreal horizontal = m_settings.marginHorizontal;
+    if (m_settings.narrowColumn) {
+        // Center a column of at most columnWidth characters.
+        const qreal charWidth =
+                QFontMetricsF(doc->defaultFont()).horizontalAdvance(QLatin1Char('0'));
+        const qreal column = m_settings.columnWidth * charWidth;
+        horizontal = std::max(horizontal, std::floor((viewportWidth - column) / 2));
+    }
+
+    QTextFrameFormat format = doc->rootFrame()->frameFormat();
+    if (format.topMargin() != m_settings.marginVertical
+        || format.bottomMargin() != m_settings.marginVertical || format.leftMargin() != horizontal
+        || format.rightMargin() != horizontal) {
+        format.setTopMargin(m_settings.marginVertical);
+        format.setBottomMargin(m_settings.marginVertical);
+        format.setLeftMargin(horizontal);
+        format.setRightMargin(horizontal);
+        const bool wasUpdating = std::exchange(m_updatingDocument, true);
+        doc->rootFrame()->setFrameFormat(format);
+        m_updatingDocument = wasUpdating;
+    }
+
+    fitImages(viewportWidth);
+}
+
+void MarkdownView::fitImages(int viewportWidth)
+{
+    if (m_images.isEmpty())
+        return;
+
+    QTextDocument *doc = document();
+    const QTextFrameFormat root = doc->rootFrame()->frameFormat();
+    const qreal textWidth = viewportWidth - root.leftMargin() - root.rightMargin();
+
+    const bool wasUpdating = std::exchange(m_updatingDocument, true);
+    QTextCursor cursor(doc);
+    cursor.beginEditBlock();
+    for (Image &image : m_images) {
+        const QTextBlock block = doc->findBlock(image.position);
+        const QTextBlockFormat bf = block.blockFormat();
+        qreal available =
+                textWidth - bf.leftMargin() - bf.rightMargin() - bf.indent() * doc->indentWidth();
+        if (const QTextList *list = block.textList())
+            available -= list->format().indent() * doc->indentWidth();
+        const qreal width =
+                std::min(image.naturalSize.width(), std::floor(std::max(available, 16.0)));
+        if (width == image.width)
+            continue;
+
+        image.width = width;
+        QTextImageFormat format = image.format;
+        format.setWidth(width);
+        format.setHeight(
+                std::round(image.naturalSize.height() * width / image.naturalSize.width()));
+        cursor.setPosition(image.position);
+        cursor.setPosition(image.position + image.length, QTextCursor::KeepAnchor);
+        cursor.setCharFormat(format);
+    }
+    cursor.endEditBlock();
+    m_updatingDocument = wasUpdating;
+}
+
+void MarkdownView::collectImages()
+{
+    QTextDocument *doc = document();
+    for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid() || !fragment.charFormat().isImageFormat())
+                continue;
+            const QTextImageFormat format = fragment.charFormat().toImageFormat();
+            const QSizeF size = naturalImageSize(doc, format);
+            if (!size.isEmpty())
+                m_images.append({fragment.position(), fragment.length(), format, size, -1});
+        }
+    }
+}
+
+void MarkdownView::resizeEvent(QResizeEvent *event)
+{
+    // Adjust the margins and images before QTextEdit relayouts for the new
+    // width.
+    updatePageMargins(event->size().width());
+    QTextBrowser::resizeEvent(event);
 }
 
 void MarkdownView::clearStyleCache()
@@ -231,6 +381,7 @@ void MarkdownView::clearStyleCache()
     m_codeBlocks.clear();
     m_quoteLines.clear();
     m_inlineCode.clear();
+    m_images.clear();
 }
 
 void MarkdownView::applyStyles()
@@ -243,17 +394,12 @@ void MarkdownView::applyStyles()
     const qreal paragraphSpacing = px(ParagraphSpacing);
     const qreal headingAbove = px(HeadingSpacingAbove);
     const qreal headingBelow = px(HeadingSpacingBelow);
-    const qreal blockSpacing = px(BlockSpacing);
+    // Code blocks and block quotes are set apart by blank space, whether or
+    // not the source has a blank line there.
+    const qreal blockSpacing = px(m_settings.blockSpacing);
     m_codePadding = px(CodeBlockPadding);
     m_quoteIndent = px(QuoteIndent);
     m_quoteBarWidth = std::max<qreal>(2, px(QuoteBarWidth));
-
-    QTextFrameFormat rootFormat = doc->rootFrame()->frameFormat();
-    rootFormat.setTopMargin(DocumentMarginVertical);
-    rootFormat.setBottomMargin(DocumentMarginVertical);
-    rootFormat.setLeftMargin(DocumentMarginHorizontal);
-    rootFormat.setRightMargin(DocumentMarginHorizontal);
-    doc->rootFrame()->setFrameFormat(rootFormat);
 
     mergeSplitImages(doc);
 
@@ -297,6 +443,7 @@ void MarkdownView::applyStyles()
     }
 
     clearStyleCache();
+    QList<TextRange> codeLines;
 
     QTextCursor cursor(doc);
     cursor.beginEditBlock();
@@ -330,6 +477,9 @@ void MarkdownView::applyStyles()
             // Vertical margins collapse (the larger one wins), so when another
             // code block follows directly, leave room for both paddings.
             const bool nextIsCode = n < count - 1 && !key[n + 1].isEmpty();
+            // Wrap long lines: a line wider than the window would otherwise
+            // widen the whole document, pushing the right margin off-screen.
+            format.setNonBreakableLines(false);
             format.setLeftMargin(leftMargin + m_codePadding);
             format.setRightMargin(rightMargin + m_codePadding);
             format.setTopMargin(first ? blockSpacing + m_codePadding : 0);
@@ -408,8 +558,12 @@ void MarkdownView::applyStyles()
                 if (fragment.isValid() && isMonospace(fragment.charFormat(), monoFamilies))
                     m_inlineCode.append({fragment.position(), fragment.length()});
             }
+        } else {
+            codeLines.append({b.position(), b.length() - 1});
         }
     }
+
+    applyMonoFont(codeLines);
 
     for (QTextFrame *frame : doc->rootFrame()->childFrames()) {
         if (auto *table = qobject_cast<QTextTable *>(frame)) {
@@ -422,6 +576,51 @@ void MarkdownView::applyStyles()
 
     applyInlineCodeBackground();
     cursor.endEditBlock();
+
+    collectImages();
+    updatePageMargins(viewport()->width());
+}
+
+void MarkdownView::applyMonoFont(const QList<TextRange> &codeLines)
+{
+    const std::optional<QFont> font = Settings::parseFont(m_settings.monoFont);
+    if (!font)
+        return; // The importer already uses the system fixed-pitch font.
+
+    // Only set what the font specifies beyond the defaults, so bold or
+    // italic from the Markdown (e.g. **`code`**) survives.
+    QTextCharFormat family;
+    QStringList families = font->families();
+    if (families.isEmpty())
+        families << font->family();
+    family.setFontFamilies(families);
+    family.setFontFixedPitch(true);
+    if (font->weight() != QFont::Normal)
+        family.setFontWeight(font->weight());
+    if (font->italic())
+        family.setFontItalic(true);
+
+    QTextCharFormat sized = family;
+    if (font->pointSizeF() > 0)
+        sized.setFontPointSize(font->pointSizeF());
+    else
+        sized.setProperty(QTextFormat::FontPixelSize, font->pixelSize());
+
+    QTextCursor cursor(document());
+    for (const TextRange &range : codeLines) {
+        cursor.setPosition(range.position);
+        cursor.setPosition(range.position + range.length, QTextCursor::KeepAnchor);
+        cursor.mergeCharFormat(sized);
+        cursor.mergeBlockCharFormat(sized); // line height of empty lines
+    }
+    for (const TextRange &range : std::as_const(m_inlineCode)) {
+        // Inline code in a heading keeps the heading's size.
+        const bool inHeading =
+                document()->findBlock(range.position).blockFormat().headingLevel() > 0;
+        cursor.setPosition(range.position);
+        cursor.setPosition(range.position + range.length, QTextCursor::KeepAnchor);
+        cursor.mergeCharFormat(inHeading ? family : sized);
+    }
 }
 
 void MarkdownView::applyInlineCodeBackground()

@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 
 #include "markdownview.h"
+#include "settings.h"
 #include "settingsdialog.h"
 
 #ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
@@ -23,7 +24,6 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
-#include <QScrollBar>
 #include <QSettings>
 #include <QSocketNotifier>
 #include <QTextDocument>
@@ -100,7 +100,9 @@ QString displayPath(const QString &path)
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
+    m_settings = new Settings(this);
     m_viewer = new MarkdownView(this);
+    m_viewer->setSettings(m_settings->values());
     // Let drops fall through to the main window, which opens the file.
     m_viewer->setAcceptDrops(false);
     m_viewer->viewport()->setAcceptDrops(false);
@@ -131,6 +133,8 @@ MainWindow::MainWindow(QWidget *parent)
     createMenus();
     updateRecentMenu();
     updateActions();
+    applySettings();
+    connect(m_settings, &Settings::changed, this, &MainWindow::applySettings);
 
     const QSettings settings;
     if (!restoreGeometry(settings.value(GeometryKey).toByteArray()))
@@ -179,6 +183,13 @@ void MainWindow::createActions()
     m_selectAllAction->setShortcut(QKeySequence::SelectAll);
     connect(m_selectAllAction, &QAction::triggered, m_viewer, &QTextBrowser::selectAll);
 
+    m_narrowColumnAction = new QAction(tr("&Narrow Column"), this);
+    m_narrowColumnAction->setCheckable(true);
+    m_narrowColumnAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N));
+    // triggered (unlike toggled) isn't emitted by setChecked(), so syncing the
+    // action from the settings doesn't loop back.
+    connect(m_narrowColumnAction, &QAction::triggered, m_settings, &Settings::setNarrowColumn);
+
     m_aboutAction = new QAction(QIcon::fromTheme(QStringLiteral("help-about")),
                                 tr("&About QMarkView"), this);
     m_aboutAction->setMenuRole(QAction::AboutRole);
@@ -207,6 +218,9 @@ void MainWindow::createMenus()
     editMenu->addAction(m_copyAction);
     editMenu->addAction(m_selectAllAction);
 
+    QMenu *viewMenu = menuBar()->addMenu(tr("&View"));
+    viewMenu->addAction(m_narrowColumnAction);
+
     QMenu *helpMenu = menuBar()->addMenu(tr("&Help"));
     helpMenu->addAction(m_aboutAction);
     helpMenu->addAction(m_aboutQtAction);
@@ -215,6 +229,13 @@ void MainWindow::createMenus()
 void MainWindow::updateActions()
 {
     m_reloadAction->setEnabled(m_source == Source::File);
+}
+
+void MainWindow::applySettings()
+{
+    const Settings::Values &values = m_settings->values();
+    m_viewer->setSettings(values);
+    m_narrowColumnAction->setChecked(values.narrowColumn);
 }
 
 // --- Loading -----------------------------------------------------------------
@@ -276,17 +297,7 @@ bool MainWindow::reloadFile(bool interactive)
 
 void MainWindow::setMarkdown(const QString &text, bool keepScrollPosition)
 {
-    QScrollBar *vbar = m_viewer->verticalScrollBar();
-    QScrollBar *hbar = m_viewer->horizontalScrollBar();
-    const int vpos = vbar->value();
-    const int hpos = hbar->value();
-
-    m_viewer->showMarkdown(text);
-
-    if (keepScrollPosition) {
-        vbar->setValue(vpos);
-        hbar->setValue(hpos);
-    }
+    m_viewer->showMarkdown(text, keepScrollPosition);
 }
 
 void MainWindow::rememberFileStamp()
@@ -530,7 +541,7 @@ void MainWindow::updateRecentMenu()
 
 void MainWindow::showSettings()
 {
-    SettingsDialog dialog(this);
+    SettingsDialog dialog(m_settings, this);
     dialog.exec();
 }
 

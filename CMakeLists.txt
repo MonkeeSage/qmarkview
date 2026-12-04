@@ -24,6 +24,8 @@ qt_add_executable(qmarkview
     src/mainwindow.h
     src/markdownview.cpp
     src/markdownview.h
+    src/settings.cpp
+    src/settings.h
     src/settingsdialog.cpp
     src/settingsdialog.h
 )

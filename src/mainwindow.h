@@ -12,6 +12,7 @@ class QMenu;
 class QSocketNotifier;
 class QTimer;
 class QUrl;
+class Settings;
 
 #ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
 class CodeBlockHighlighter;
@@ -46,6 +47,7 @@ private:
     void createActions();
     void createMenus();
     void updateActions();
+    void applySettings();
 
     void showOpenDialog();
     void reload();
@@ -72,6 +74,7 @@ private:
     void clearRecentFiles();
     void updateRecentMenu();
 
+    Settings *m_settings = nullptr;
     MarkdownView *m_viewer = nullptr;
 #ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
     CodeBlockHighlighter *m_highlighter = nullptr;
@@ -98,6 +101,7 @@ private:
     QAction *m_quitAction = nullptr;
     QAction *m_copyAction = nullptr;
     QAction *m_selectAllAction = nullptr;
+    QAction *m_narrowColumnAction = nullptr;
     QAction *m_aboutAction = nullptr;
     QAction *m_aboutQtAction = nullptr;
 };

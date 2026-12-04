@@ -1,0 +1,83 @@
+#include "settings.h"
+
+#include <QSettings>
+
+#include <algorithm>
+
+namespace {
+
+const QString MarginVerticalKey = QStringLiteral("layout/marginVertical");
+const QString MarginHorizontalKey = QStringLiteral("layout/marginHorizontal");
+const QString NarrowColumnKey = QStringLiteral("layout/narrowColumn");
+const QString ColumnWidthKey = QStringLiteral("layout/columnWidth");
+const QString BlockSpacingKey = QStringLiteral("layout/blockSpacing");
+const QString BodyFontKey = QStringLiteral("fonts/body");
+const QString MonoFontKey = QStringLiteral("fonts/monospace");
+
+QString validFont(const QString &description)
+{
+    return Settings::parseFont(description) ? description : QString();
+}
+
+} // namespace
+
+std::optional<QFont> Settings::parseFont(const QString &description)
+{
+    if (description.isEmpty())
+        return std::nullopt;
+    QFont font;
+    if (!font.fromString(description))
+        return std::nullopt;
+    return font;
+}
+
+Settings::Settings(QObject *parent)
+    : QObject(parent)
+{
+    load();
+}
+
+void Settings::setValues(const Values &values)
+{
+    if (values == m_values)
+        return;
+    m_values = values;
+    save();
+    emit changed();
+}
+
+void Settings::setNarrowColumn(bool narrow)
+{
+    Values values = m_values;
+    values.narrowColumn = narrow;
+    setValues(values);
+}
+
+void Settings::load()
+{
+    const QSettings s;
+    const Values defaults;
+    m_values.marginVertical =
+            std::clamp(s.value(MarginVerticalKey, defaults.marginVertical).toInt(), 0, 1000);
+    m_values.marginHorizontal =
+            std::clamp(s.value(MarginHorizontalKey, defaults.marginHorizontal).toInt(), 0, 1000);
+    m_values.narrowColumn = s.value(NarrowColumnKey, defaults.narrowColumn).toBool();
+    m_values.columnWidth =
+            std::clamp(s.value(ColumnWidthKey, defaults.columnWidth).toInt(), 20, 1000);
+    m_values.blockSpacing =
+            std::clamp(s.value(BlockSpacingKey, defaults.blockSpacing).toDouble(), 0.0, 10.0);
+    m_values.bodyFont = validFont(s.value(BodyFontKey).toString());
+    m_values.monoFont = validFont(s.value(MonoFontKey).toString());
+}
+
+void Settings::save() const
+{
+    QSettings s;
+    s.setValue(MarginVerticalKey, m_values.marginVertical);
+    s.setValue(MarginHorizontalKey, m_values.marginHorizontal);
+    s.setValue(NarrowColumnKey, m_values.narrowColumn);
+    s.setValue(ColumnWidthKey, m_values.columnWidth);
+    s.setValue(BlockSpacingKey, m_values.blockSpacing);
+    s.setValue(BodyFontKey, m_values.bodyFont);
+    s.setValue(MonoFontKey, m_values.monoFont);
+}
