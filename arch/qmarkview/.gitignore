@@ -1,0 +1,6 @@
+# makepkg output when building in place
+/qmarkview/
+/src/
+/pkg/
+/*.pkg.tar.*
+/*.log

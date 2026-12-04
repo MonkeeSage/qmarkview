@@ -1,0 +1,43 @@
+# Maintainer: MonkeeSage <monkeesage@gmail.com>
+
+pkgname=qmarkview-git
+_pkgname=qmarkview
+pkgver=0.1.0.r4.f6b67ba
+pkgrel=1
+pkgdesc='Minimal Markdown viewer built with Qt 6'
+arch=('x86_64' 'aarch64')
+url='https://github.com/MonkeeSage/qmarkview'
+license=('MIT')
+depends=('glibc' 'libgcc' 'libstdc++' 'qt6-base' 'syntax-highlighting')
+makedepends=('cmake' 'git')
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+source=("git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_pkgname"
+  # Use the latest tag once there is one, else the version from CMakeLists.txt.
+  if git describe --tags >/dev/null 2>&1; then
+    git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+  else
+    local version
+    version=$(sed -n 's/^ *VERSION \([0-9.]*\)$/\1/p' CMakeLists.txt | head -n1)
+    printf '%s.r%s.%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  fi
+}
+
+build() {
+  cmake -B build -S "$_pkgname" \
+    -DCMAKE_BUILD_TYPE=None \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DCMAKE_SKIP_INSTALL_RPATH=ON \
+    -DQMARKVIEW_SYNTAX_HIGHLIGHTING=ON \
+    -Wno-dev
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 "$_pkgname/LICENSE" -t "$pkgdir/usr/share/licenses/$pkgname/"
+}
