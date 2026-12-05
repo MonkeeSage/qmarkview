@@ -25,7 +25,10 @@ public:
     explicit CodeBlockHighlighter(QTextDocument *document);
     ~CodeBlockHighlighter() override;
 
-    void updateTheme(const QPalette &palette);
+    // Uses the theme named themeName, or if that is empty or unknown, a light
+    // or dark theme to suit palette's base color. Returns whether the named
+    // theme is used.
+    bool updateTheme(const QString &themeName, const QPalette &palette);
 
 protected:
     void highlightBlock(const QString &text) override;

@@ -18,6 +18,9 @@
 // (relative to the default font) and paints code block boxes with language
 // labels and copy buttons, inline code backgrounds and block quote bars.
 class QTimer;
+#ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
+class CodeBlockHighlighter;
+#endif
 
 class MarkdownView : public QTextBrowser
 {
@@ -26,7 +29,7 @@ class MarkdownView : public QTextBrowser
 public:
     explicit MarkdownView(QWidget *parent = nullptr);
 
-    // Applies layout settings, re-rendering the current document if needed.
+    // Applies the settings, re-rendering the current document if needed.
     void setSettings(const Settings::Values &settings);
 
     // Replaces the document with the rendered Markdown text.
@@ -87,6 +90,16 @@ private:
         QRectF copyButton;
     };
 
+    // Code block colors from a code theme, instead of ones blended from the
+    // view's palette.
+    struct CodeColors
+    {
+        QColor background;
+        QColor text;
+
+        bool operator==(const CodeColors &) const = default;
+    };
+
     struct TextRange
     {
         int position;
@@ -116,7 +129,12 @@ private:
     void collectImages();
     void fitImages(int viewportWidth);
     void applyMonoFont(const QList<TextRange> &codeLines);
-    void applyInlineCodeBackground();
+    void applyPaletteColors(); // inline code backgrounds and links
+    void applyCodeTextColor(const QList<TextRange> &codeLines);
+    void applyColors();
+    bool updateCodeTheme(); // returns whether the code colors changed
+    QColor codeBackground() const;
+    QColor codeColor(qreal mix) const; // from code background towards code text
     void paintQuoteBars(QPainter &painter, const QPointF &offset, const QRectF &exposed);
     void paintCodeBlocks(QPainter &painter, const QPointF &offset, const QRectF &exposed);
     void paintCopyButtons(QPainter &painter, const QPointF &offset, const QRectF &exposed);
@@ -134,10 +152,17 @@ private:
     QList<CodeBlockRange> m_codeBlocks;
     QList<QuoteLine> m_quoteLines;
     QList<TextRange> m_inlineCode;
+    QList<TextRange> m_links;
     QList<Image> m_images;
     Settings::Values m_settings;
+    std::optional<CodeColors> m_codeColors;
+#ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
+    CodeBlockHighlighter *m_highlighter = nullptr;
+#endif
     std::optional<QString> m_markdown; // source of the current document, if any
     bool m_updatingDocument = false;
+    // Set while applyColors() calls setPalette().
+    bool m_applyingColors = false;
     int m_hoveredCopyButton = -1; // code block indexes
     int m_pressedCopyButton = -1;
     int m_copiedBlock = -1; // first block number of the code block just copied

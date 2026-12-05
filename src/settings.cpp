@@ -13,10 +13,19 @@ const QString ColumnWidthKey = QStringLiteral("layout/columnWidth");
 const QString BlockSpacingKey = QStringLiteral("layout/blockSpacing");
 const QString BodyFontKey = QStringLiteral("fonts/body");
 const QString MonoFontKey = QStringLiteral("fonts/monospace");
+const QString TextColorKey = QStringLiteral("colors/text");
+const QString BackgroundColorKey = QStringLiteral("colors/background");
+const QString CodeThemeKey = QStringLiteral("colors/codeTheme");
 
 QString validFont(const QString &description)
 {
     return Settings::parseFont(description) ? description : QString();
+}
+
+QString validColor(const QString &name)
+{
+    const std::optional<QColor> color = Settings::parseColor(name);
+    return color ? color->name() : QString();
 }
 
 } // namespace
@@ -29,6 +38,16 @@ std::optional<QFont> Settings::parseFont(const QString &description)
     if (!font.fromString(description))
         return std::nullopt;
     return font;
+}
+
+std::optional<QColor> Settings::parseColor(const QString &name)
+{
+    if (name.isEmpty())
+        return std::nullopt;
+    const QColor color = QColor::fromString(name);
+    if (!color.isValid())
+        return std::nullopt;
+    return color;
 }
 
 Settings::Settings(QObject *parent)
@@ -68,6 +87,9 @@ void Settings::load()
             std::clamp(s.value(BlockSpacingKey, defaults.blockSpacing).toDouble(), 0.0, 10.0);
     m_values.bodyFont = validFont(s.value(BodyFontKey).toString());
     m_values.monoFont = validFont(s.value(MonoFontKey).toString());
+    m_values.textColor = validColor(s.value(TextColorKey).toString());
+    m_values.backgroundColor = validColor(s.value(BackgroundColorKey).toString());
+    m_values.codeTheme = s.value(CodeThemeKey).toString();
 }
 
 void Settings::save() const
@@ -80,4 +102,7 @@ void Settings::save() const
     s.setValue(BlockSpacingKey, m_values.blockSpacing);
     s.setValue(BodyFontKey, m_values.bodyFont);
     s.setValue(MonoFontKey, m_values.monoFont);
+    s.setValue(TextColorKey, m_values.textColor);
+    s.setValue(BackgroundColorKey, m_values.backgroundColor);
+    s.setValue(CodeThemeKey, m_values.codeTheme);
 }

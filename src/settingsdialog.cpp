@@ -1,7 +1,16 @@
 #include "settingsdialog.h"
 
+#include "markdownview.h"
+
+#ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
+#include <KSyntaxHighlighting/Repository>
+#include <KSyntaxHighlighting/Theme>
+#endif
+
 #include <QApplication>
 #include <QCheckBox>
+#include <QColorDialog>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFontDatabase>
@@ -9,10 +18,32 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QVBoxLayout>
+
+#include <algorithm>
+
+namespace {
+
+// Shown in the Colors page preview.
+const char *const PreviewMarkdown = R"(Body text with `inline code` and a [link](#preview).
+
+```cpp
+// Greet the world
+int main()
+{
+    const char *name = "world";
+    printf("Hello, %s!\n", name);
+    return 0;
+}
+```
+)";
+
+} // namespace
 
 SettingsDialog::SettingsDialog(Settings *settings, QWidget *parent)
     : QDialog(parent),
@@ -23,6 +54,7 @@ SettingsDialog::SettingsDialog(Settings *settings, QWidget *parent)
     auto *tabs = new QTabWidget(this);
     tabs->addTab(createLayoutPage(), tr("Layout"));
     tabs->addTab(createFontsPage(), tr("Fonts"));
+    tabs->addTab(createColorsPage(), tr("Colors"));
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Apply
                                                  | QDialogButtonBox::Cancel
@@ -134,6 +166,130 @@ QWidget *SettingsDialog::createFontsPage()
     return page;
 }
 
+QWidget *SettingsDialog::createColorsPage()
+{
+    auto *page = new QWidget;
+    auto *form = new QFormLayout(page);
+
+    const auto addChooser = [this, page, form](ColorChooser &chooser, const QString &name,
+                                               const QString &label, QPalette::ColorRole role) {
+        chooser.role = role;
+        chooser.choose = new QPushButton(page);
+        chooser.choose->setObjectName(name + QStringLiteral("Choose"));
+        chooser.system = new QCheckBox(tr("Use system color"), page);
+        chooser.system->setObjectName(name + QStringLiteral("System"));
+
+        connect(chooser.system, &QCheckBox::toggled, this, [this, &chooser] {
+            updateColorButton(chooser);
+            updatePreview();
+        });
+        connect(chooser.choose, &QPushButton::clicked, this, [this, &chooser, label] {
+            const QColor color = QColorDialog::getColor(chooser.color, this, label);
+            if (color.isValid()) {
+                chooser.color = color;
+                updateColorButton(chooser);
+                updatePreview();
+            }
+        });
+
+        auto *row = new QHBoxLayout;
+        row->addWidget(chooser.choose);
+        row->addWidget(chooser.system);
+        row->addStretch();
+        form->addRow(label + QLatin1Char(':'), row);
+    };
+    addChooser(m_textColor, QStringLiteral("textColor"), tr("Text color"), QPalette::Text);
+    addChooser(m_backgroundColor, QStringLiteral("backgroundColor"), tr("Background color"),
+               QPalette::Base);
+
+#ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
+    m_codeTheme = new QComboBox(page);
+    m_codeTheme->setObjectName(QStringLiteral("codeTheme"));
+    m_codeTheme->setToolTip(tr("Syntax highlighting colors for code blocks. Automatic picks a "
+                               "light or dark theme to match the background."));
+    m_codeTheme->addItem(tr("Automatic"), QString());
+    const KSyntaxHighlighting::Repository repository;
+    QList<KSyntaxHighlighting::Theme> themes = repository.themes();
+    std::sort(themes.begin(), themes.end(), [](const auto &a, const auto &b) {
+        return QString::localeAwareCompare(a.translatedName(), b.translatedName()) < 0;
+    });
+    for (const KSyntaxHighlighting::Theme &theme : std::as_const(themes))
+        m_codeTheme->addItem(theme.translatedName(), theme.name());
+    connect(m_codeTheme, &QComboBox::currentIndexChanged, this, &SettingsDialog::updatePreview);
+    form->addRow(tr("Code theme:"), m_codeTheme);
+#endif
+
+    m_preview = new MarkdownView(page);
+    m_preview->setObjectName(QStringLiteral("colorPreview"));
+    const QFontMetrics metrics = m_preview->fontMetrics();
+    m_preview->setMinimumSize(metrics.averageCharWidth() * 50, metrics.lineSpacing() * 14);
+    form->addRow(tr("Preview:"), m_preview);
+    return page;
+}
+
+QColor SettingsDialog::systemColor(const ColorChooser &chooser)
+{
+    return QApplication::palette().color(chooser.role);
+}
+
+QString SettingsDialog::colorValue(const ColorChooser &chooser)
+{
+    return chooser.system->isChecked() ? QString() : chooser.color.name();
+}
+
+void SettingsDialog::showColor(ColorChooser &chooser, const QString &name)
+{
+    const std::optional<QColor> custom = Settings::parseColor(name);
+    // Start a custom choice from the system color if there is none yet.
+    chooser.color = custom.value_or(systemColor(chooser));
+    chooser.system->setChecked(!custom);
+    updateColorButton(chooser);
+}
+
+void SettingsDialog::updateColorButton(ColorChooser &chooser)
+{
+    const bool system = chooser.system->isChecked();
+    const QColor color = system ? systemColor(chooser) : chooser.color;
+
+    const int side = chooser.choose->fontMetrics().height();
+    QPixmap swatch(side * 2, side);
+    swatch.fill(color);
+    QPainter painter(&swatch);
+    painter.setPen(palette().color(QPalette::Mid));
+    painter.drawRect(swatch.rect().adjusted(0, 0, -1, -1));
+    painter.end();
+
+    chooser.choose->setIcon(swatch);
+    chooser.choose->setIconSize(swatch.size());
+    chooser.choose->setText(color.name());
+    chooser.choose->setEnabled(!system);
+}
+
+void SettingsDialog::showCodeTheme(const QString &name)
+{
+    if (!m_codeTheme)
+        return;
+    // A theme that isn't installed (any more) falls back to Automatic, like
+    // in the view.
+    m_codeTheme->setCurrentIndex(std::max(0, m_codeTheme->findData(name)));
+}
+
+void SettingsDialog::updatePreview()
+{
+    if (!m_preview || m_showingValues)
+        return;
+    Settings::Values values = editedValues();
+    // Show just the colors and fonts, not the layout.
+    const Settings::Values defaults;
+    values.marginVertical = 8;
+    values.marginHorizontal = 12;
+    values.narrowColumn = false;
+    values.blockSpacing = defaults.blockSpacing;
+    m_preview->setSettings(values);
+    if (m_preview->document()->isEmpty())
+        m_preview->showMarkdown(QString::fromUtf8(PreviewMarkdown));
+}
+
 QFont SettingsDialog::systemFont(const FontChooser &chooser)
 {
     return chooser.monospace ? QFontDatabase::systemFont(QFontDatabase::FixedFont)
@@ -163,6 +319,7 @@ void SettingsDialog::updateFontPreview(FontChooser &chooser)
     chooser.preview->setText(text);
     chooser.preview->setFont(font);
     chooser.choose->setEnabled(!system);
+    updatePreview();
 }
 
 QString SettingsDialog::fontValue(const FontChooser &chooser)
@@ -172,6 +329,7 @@ QString SettingsDialog::fontValue(const FontChooser &chooser)
 
 void SettingsDialog::showValues(const Settings::Values &values)
 {
+    m_showingValues = true;
     m_marginVertical->setValue(values.marginVertical);
     m_marginHorizontal->setValue(values.marginHorizontal);
     m_narrowColumn->setChecked(values.narrowColumn);
@@ -180,6 +338,11 @@ void SettingsDialog::showValues(const Settings::Values &values)
     m_blockSpacing->setValue(values.blockSpacing);
     showFont(m_bodyFont, values.bodyFont);
     showFont(m_monoFont, values.monoFont);
+    showColor(m_textColor, values.textColor);
+    showColor(m_backgroundColor, values.backgroundColor);
+    showCodeTheme(values.codeTheme);
+    m_showingValues = false;
+    updatePreview();
 }
 
 Settings::Values SettingsDialog::editedValues() const
@@ -192,6 +355,9 @@ Settings::Values SettingsDialog::editedValues() const
     values.blockSpacing = m_blockSpacing->value();
     values.bodyFont = fontValue(m_bodyFont);
     values.monoFont = fontValue(m_monoFont);
+    values.textColor = colorValue(m_textColor);
+    values.backgroundColor = colorValue(m_backgroundColor);
+    values.codeTheme = m_codeTheme ? m_codeTheme->currentData().toString() : QString();
     return values;
 }
 

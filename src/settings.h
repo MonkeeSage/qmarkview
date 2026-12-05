@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QColor>
 #include <QFont>
 #include <QObject>
 #include <QString>
@@ -34,6 +35,16 @@ public:
         QString bodyFont;
         QString monoFont;
 
+        // Document colors, as QColor::name(); empty means follow the system
+        // palette.
+        QString textColor;
+        QString backgroundColor;
+
+        // KSyntaxHighlighting theme name for code blocks; empty (or a theme
+        // that doesn't exist) picks a light or dark theme to match the
+        // document background.
+        QString codeTheme;
+
         bool operator==(const Values &) const = default;
     };
 
@@ -42,6 +53,10 @@ public:
     // The font a QFont::toString() description stands for, or nullopt for an
     // empty (system font) or invalid description.
     static std::optional<QFont> parseFont(const QString &description);
+
+    // The color a QColor::name() stands for, or nullopt for an empty (system
+    // color) or invalid name.
+    static std::optional<QColor> parseColor(const QString &name);
 
     const Values &values() const { return m_values; }
     void setValues(const Values &values);

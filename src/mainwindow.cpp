@@ -4,10 +4,6 @@
 #include "settings.h"
 #include "settingsdialog.h"
 
-#ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
-#include "codeblockhighlighter.h"
-#endif
-
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
@@ -108,10 +104,6 @@ MainWindow::MainWindow(QWidget *parent)
     m_viewer->viewport()->setAcceptDrops(false);
     setCentralWidget(m_viewer);
     setAcceptDrops(true);
-
-#ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
-    m_highlighter = new CodeBlockHighlighter(m_viewer->document());
-#endif
 
     connect(m_viewer, &QTextBrowser::anchorClicked, this, &MainWindow::onAnchorClicked);
 
@@ -604,15 +596,6 @@ void MainWindow::showAbout()
 }
 
 // --- Events ------------------------------------------------------------------
-
-void MainWindow::changeEvent(QEvent *event)
-{
-#ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
-    if (event->type() == QEvent::PaletteChange)
-        m_highlighter->updateTheme(palette());
-#endif
-    QMainWindow::changeEvent(event);
-}
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {

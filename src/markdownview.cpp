@@ -1,5 +1,11 @@
 #include "markdownview.h"
 
+#ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
+#include "codeblockhighlighter.h"
+
+#include <KSyntaxHighlighting/Theme>
+#endif
+
 #include <QAbstractTextDocumentLayout>
 #include <QBuffer>
 #include <QClipboard>
@@ -66,6 +72,8 @@ constexpr qreal CopyButtonIdleOpacity = 0.6; // when not hovered
 constexpr int CopiedFeedbackMs = 1500;       // how long the check mark shows
 
 // Colors, as a blend from the palette's base color towards its text color.
+// With a code theme, the code block colors blend from the theme's background
+// towards its text color instead, and the box gets the theme's background.
 constexpr qreal CodeBackgroundMix = 0.05;
 constexpr qreal CodeBorderMix = 0.15;
 constexpr qreal InlineCodeBackgroundMix = 0.13;
@@ -84,6 +92,43 @@ QColor mix(const QColor &a, const QColor &b, qreal t)
 QColor paletteMix(const QPalette &palette, qreal t)
 {
     return mix(palette.color(QPalette::Base), palette.color(QPalette::Text), t);
+}
+
+// WCAG relative luminance and contrast ratio.
+qreal luminance(const QColor &color)
+{
+    const auto channel = [](qreal c) {
+        return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * channel(color.redF()) + 0.7152 * channel(color.greenF())
+            + 0.0722 * channel(color.blueF());
+}
+
+qreal contrast(const QColor &a, const QColor &b)
+{
+    const qreal la = luminance(a);
+    const qreal lb = luminance(b);
+    return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+}
+
+// Whether black or white contrasts better with the color than the other.
+bool isDark(const QColor &color)
+{
+    return contrast(color, Qt::white) > contrast(color, Qt::black);
+}
+
+// The color, blended towards white or black as far as needed to be readable
+// on the background.
+QColor readableOn(const QColor &color, const QColor &background)
+{
+    constexpr qreal MinContrast = 4.5; // WCAG AA for body text
+    const QColor target = isDark(background) ? Qt::white : Qt::black;
+    for (int step = 0; step <= 20; ++step) {
+        const QColor blended = mix(color, target, step / 20.0);
+        if (contrast(blended, background) >= MinContrast)
+            return blended;
+    }
+    return target;
 }
 
 QFont scaledFont(QFont font, qreal factor)
@@ -295,6 +340,9 @@ MarkdownView::MarkdownView(QWidget *parent)
 {
     setOpenLinks(false);
     document()->setUndoRedoEnabled(false);
+#ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
+    m_highlighter = new CodeBlockHighlighter(document());
+#endif
 
     // The cached block ranges are only valid for the document showMarkdown()
     // built; drop them if anything else changes the text (e.g. clear()).
@@ -330,10 +378,10 @@ MarkdownView::MarkdownView(QWidget *parent)
 
 void MarkdownView::setSettings(const Settings::Values &settings)
 {
+    const Settings::Values old = std::exchange(m_settings, settings);
     const bool fontsChanged =
-            settings.bodyFont != m_settings.bodyFont || settings.monoFont != m_settings.monoFont;
-    const bool restyle = fontsChanged || settings.blockSpacing != m_settings.blockSpacing;
-    m_settings = settings;
+            settings.bodyFont != old.bodyFont || settings.monoFont != old.monoFont;
+    bool restyle = fontsChanged || settings.blockSpacing != old.blockSpacing;
     if (fontsChanged) {
         const bool wasZoomed = isZoomed();
         m_zoomSteps = std::min(m_zoomSteps, maxZoomSteps());
@@ -341,10 +389,64 @@ void MarkdownView::setSettings(const Settings::Values &settings)
         if (isZoomed() || wasZoomed)
             emit zoomChanged(); // the limits moved with the font size
     }
+    // The palette change also picks a matching automatic code theme.
+    if (settings.textColor != old.textColor || settings.backgroundColor != old.backgroundColor)
+        applyColors();
+    if (updateCodeTheme())
+        restyle = true;
     if (restyle && m_markdown)
         showMarkdown(*m_markdown, true);
     else
         updatePageMargins(viewport()->width());
+}
+
+void MarkdownView::applyColors()
+{
+    // A default-constructed QPalette sets no roles, so the colors left unset
+    // keep following the parent's (system) palette.
+    QPalette pal;
+    if (const std::optional<QColor> text = Settings::parseColor(m_settings.textColor))
+        pal.setColor(QPalette::Text, *text);
+    if (const std::optional<QColor> base = Settings::parseColor(m_settings.backgroundColor)) {
+        pal.setColor(QPalette::Base, *base);
+        // The system link colors are made for the system background; adjust
+        // them if they are hard to read on this one.
+        const QPalette system = parentWidget() ? parentWidget()->palette() : QPalette();
+        for (const QPalette::ColorRole role : {QPalette::Link, QPalette::LinkVisited})
+            pal.setColor(role, readableOn(system.color(role), *base));
+    }
+    const bool wasApplying = std::exchange(m_applyingColors, true);
+    setPalette(pal);
+    m_applyingColors = wasApplying;
+}
+
+bool MarkdownView::updateCodeTheme()
+{
+    std::optional<CodeColors> colors;
+#ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
+    if (m_highlighter->updateTheme(m_settings.codeTheme, palette())) {
+        const KSyntaxHighlighting::Theme theme = m_highlighter->theme();
+        colors.emplace(
+                QColor::fromRgb(theme.editorColor(KSyntaxHighlighting::Theme::BackgroundColor)),
+                QColor::fromRgb(theme.textColor(KSyntaxHighlighting::Theme::Normal)));
+    }
+#endif
+    if (colors == m_codeColors)
+        return false;
+    m_codeColors = colors;
+    viewport()->update();
+    return true;
+}
+
+QColor MarkdownView::codeBackground() const
+{
+    return m_codeColors ? m_codeColors->background : paletteMix(palette(), CodeBackgroundMix);
+}
+
+QColor MarkdownView::codeColor(qreal t) const
+{
+    return m_codeColors ? mix(m_codeColors->background, m_codeColors->text, t)
+                        : paletteMix(palette(), t);
 }
 
 QFont MarkdownView::baseFont() const
@@ -571,6 +673,7 @@ void MarkdownView::clearStyleCache()
     m_codeBlocks.clear();
     m_quoteLines.clear();
     m_inlineCode.clear();
+    m_links.clear();
     m_images.clear();
 }
 
@@ -746,8 +849,13 @@ void MarkdownView::applyStyles()
         if (key[n].isEmpty()) {
             for (auto it = b.begin(); !it.atEnd(); ++it) {
                 const QTextFragment fragment = it.fragment();
-                if (fragment.isValid() && isMonospace(fragment.charFormat(), monoFamilies))
+                if (!fragment.isValid())
+                    continue;
+                const QTextCharFormat cf = fragment.charFormat();
+                if (isMonospace(cf, monoFamilies))
                     m_inlineCode.append({fragment.position(), fragment.length()});
+                if (cf.isAnchor() && cf.hasProperty(QTextFormat::ForegroundBrush))
+                    m_links.append({fragment.position(), fragment.length()});
             }
         } else {
             codeLines.append({b.position(), b.length() - 1});
@@ -755,6 +863,7 @@ void MarkdownView::applyStyles()
     }
 
     applyMonoFont(codeLines);
+    applyCodeTextColor(codeLines);
 
     for (QTextFrame *frame : doc->rootFrame()->childFrames()) {
         if (auto *table = qobject_cast<QTextTable *>(frame)) {
@@ -765,7 +874,7 @@ void MarkdownView::applyStyles()
         }
     }
 
-    applyInlineCodeBackground();
+    applyPaletteColors();
     cursor.endEditBlock();
 
     collectImages();
@@ -818,29 +927,58 @@ void MarkdownView::applyMonoFont(const QList<TextRange> &codeLines)
     }
 }
 
-void MarkdownView::applyInlineCodeBackground()
+void MarkdownView::applyCodeTextColor(const QList<TextRange> &codeLines)
 {
-    if (m_inlineCode.isEmpty())
+    // Text the code theme doesn't color (plain text, unknown languages) gets
+    // the theme's text color, which suits its background.
+    if (!m_codeColors)
+        return;
+    QTextCharFormat format;
+    format.setForeground(m_codeColors->text);
+    QTextCursor cursor(document());
+    for (const TextRange &range : codeLines) {
+        cursor.setPosition(range.position);
+        cursor.setPosition(range.position + range.length, QTextCursor::KeepAnchor);
+        cursor.mergeCharFormat(format);
+    }
+}
+
+void MarkdownView::applyPaletteColors()
+{
+    if (m_inlineCode.isEmpty() && m_links.isEmpty())
         return;
 
     const bool wasUpdating = std::exchange(m_updatingDocument, true);
-    QTextCharFormat background;
-    background.setBackground(paletteMix(palette(), InlineCodeBackgroundMix));
     QTextCursor cursor(document());
     cursor.beginEditBlock();
-    for (const TextRange &range : std::as_const(m_inlineCode)) {
-        cursor.setPosition(range.position);
-        cursor.setPosition(range.position + range.length, QTextCursor::KeepAnchor);
-        cursor.mergeCharFormat(background);
-    }
+    const auto merge = [&cursor](const QList<TextRange> &ranges, const QTextCharFormat &format) {
+        for (const TextRange &range : ranges) {
+            cursor.setPosition(range.position);
+            cursor.setPosition(range.position + range.length, QTextCursor::KeepAnchor);
+            cursor.mergeCharFormat(format);
+        }
+    };
+    QTextCharFormat background;
+    background.setBackground(paletteMix(palette(), InlineCodeBackgroundMix));
+    merge(m_inlineCode, background);
+    // The importer colors links with the application palette's link color.
+    QTextCharFormat link;
+    link.setForeground(palette().color(QPalette::Link));
+    merge(m_links, link);
     cursor.endEditBlock();
     m_updatingDocument = wasUpdating;
 }
 
 void MarkdownView::changeEvent(QEvent *event)
 {
-    if (event->type() == QEvent::PaletteChange)
-        applyInlineCodeBackground();
+    if (event->type() == QEvent::PaletteChange) {
+        // If the system palette changed, adjust its new link colors.
+        if (!m_applyingColors && !m_settings.backgroundColor.isEmpty())
+            applyColors();
+        applyPaletteColors();
+        if (updateCodeTheme() && m_markdown)
+            showMarkdown(*m_markdown, true);
+    }
     QTextBrowser::changeEvent(event);
 }
 
@@ -930,10 +1068,9 @@ QPointF MarkdownView::documentOffset() const
 
 void MarkdownView::paintCodeBlocks(QPainter &painter, const QPointF &offset, const QRectF &exposed)
 {
-    const QPalette pal = palette();
-    const QColor background = paletteMix(pal, CodeBackgroundMix);
-    const QColor border = paletteMix(pal, CodeBorderMix);
-    const QColor labelColor = paletteMix(pal, LanguageLabelMix);
+    const QColor background = codeBackground();
+    const QColor border = codeColor(CodeBorderMix);
+    const QColor labelColor = codeColor(LanguageLabelMix);
     const QFont labelFont = scaledFont(font(), LanguageLabelScale);
 
     painter.save();
@@ -972,9 +1109,12 @@ void MarkdownView::paintCodeBlocks(QPainter &painter, const QPointF &offset, con
 
 void MarkdownView::paintCopyButtons(QPainter &painter, const QPointF &offset, const QRectF &exposed)
 {
-    const QPalette pal = palette();
-    const QColor background = paletteMix(pal, CodeBackgroundMix);
-    const QColor glyphColor = pal.color(QPalette::Text);
+    const QColor background = codeBackground();
+    const QColor glyphColor = codeColor(1.0);
+    // Icon themes draw for the application palette; on a code background of
+    // the opposite lightness, draw the glyphs in the code text color instead.
+    const bool useIcons =
+            isDark(glyphColor) == isDark(QGuiApplication::palette().color(QPalette::WindowText));
 
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
@@ -991,9 +1131,8 @@ void MarkdownView::paintCopyButtons(QPainter &painter, const QPointF &offset, co
         const bool hovered = i == m_hoveredCopyButton;
         const bool pressed = i == m_pressedCopyButton && hovered;
         painter.setPen(Qt::NoPen);
-        painter.setBrush(
-                hovered ? paletteMix(pal, pressed ? CopyButtonPressedMix : CopyButtonHoverMix)
-                        : background);
+        painter.setBrush(hovered ? codeColor(pressed ? CopyButtonPressedMix : CopyButtonHoverMix)
+                                 : background);
         painter.drawRoundedRect(button, CopyButtonRadius, CopyButtonRadius);
 
         const bool copied = m_codeBlocks[i].firstBlock == m_copiedBlock;
@@ -1001,7 +1140,7 @@ void MarkdownView::paintCopyButtons(QPainter &painter, const QPointF &offset, co
         const qreal inset = std::round(button.width() * CopyButtonIconInset);
         const QRectF iconRect = button.adjusted(inset, inset, -inset, -inset);
         painter.setOpacity(hovered || copied ? 1.0 : CopyButtonIdleOpacity);
-        if (!icon.isNull())
+        if (useIcons && !icon.isNull())
             icon.paint(&painter, iconRect.toRect(), Qt::AlignCenter);
         else if (copied)
             paintCheckGlyph(painter, iconRect, glyphColor);

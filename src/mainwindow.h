@@ -14,10 +14,6 @@ class QTimer;
 class QUrl;
 class Settings;
 
-#ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
-class CodeBlockHighlighter;
-#endif
-
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
@@ -36,7 +32,6 @@ public:
     void setWatchEnabled(bool enabled);
 
 protected:
-    void changeEvent(QEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
@@ -77,9 +72,6 @@ private:
 
     Settings *m_settings = nullptr;
     MarkdownView *m_viewer = nullptr;
-#ifdef QMARKVIEW_HAVE_KSYNTAXHIGHLIGHTING
-    CodeBlockHighlighter *m_highlighter = nullptr;
-#endif
 
     Source m_source = Source::None;
     QString m_filePath;

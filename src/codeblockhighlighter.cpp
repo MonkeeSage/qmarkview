@@ -35,10 +35,19 @@ CodeBlockHighlighter::CodeBlockHighlighter(QTextDocument *document)
 
 CodeBlockHighlighter::~CodeBlockHighlighter() = default;
 
-void CodeBlockHighlighter::updateTheme(const QPalette &palette)
+bool CodeBlockHighlighter::updateTheme(const QString &themeName, const QPalette &palette)
 {
-    setTheme(m_repository.themeForPalette(palette));
-    rehighlight();
+    KSyntaxHighlighting::Theme t;
+    if (!themeName.isEmpty())
+        t = m_repository.theme(themeName);
+    const bool named = t.isValid();
+    if (!named)
+        t = m_repository.themeForPalette(palette);
+    if (t.name() != theme().name()) {
+        setTheme(t);
+        rehighlight();
+    }
+    return named;
 }
 
 KSyntaxHighlighting::Definition CodeBlockHighlighter::definitionForLanguage(const QString &language)
