@@ -2,11 +2,18 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QBuffer>
+#include <QClipboard>
+#include <QContextMenuEvent>
 #include <QFontDatabase>
+#include <QGuiApplication>
+#include <QHelpEvent>
 #include <QImage>
 #include <QImageReader>
+#include <QMenu>
+#include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QResizeEvent>
 #include <QScrollBar>
@@ -18,6 +25,8 @@
 #include <QTextLayout>
 #include <QTextList>
 #include <QTextTable>
+#include <QTimer>
+#include <QToolTip>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -49,12 +58,21 @@ constexpr int WheelStep = 120; // QWheelEvent angle delta of one wheel notch
 constexpr qreal CodeBlockRadius = 4.0;
 constexpr qreal LanguageLabelScale = 0.8;
 
+// Copy button on the first line of a code block, right of the language label.
+constexpr qreal CopyButtonScale = 1.2;      // side, in first line heights
+constexpr qreal CopyButtonIconInset = 0.15; // icon margin, in sides
+constexpr qreal CopyButtonRadius = 3.0;
+constexpr qreal CopyButtonIdleOpacity = 0.6; // when not hovered
+constexpr int CopiedFeedbackMs = 1500;       // how long the check mark shows
+
 // Colors, as a blend from the palette's base color towards its text color.
 constexpr qreal CodeBackgroundMix = 0.05;
 constexpr qreal CodeBorderMix = 0.15;
 constexpr qreal InlineCodeBackgroundMix = 0.13;
 constexpr qreal QuoteBarMix = 0.25;
 constexpr qreal LanguageLabelMix = 0.5;
+constexpr qreal CopyButtonHoverMix = 0.15;
+constexpr qreal CopyButtonPressedMix = 0.25;
 
 QColor mix(const QColor &a, const QColor &b, qreal t)
 {
@@ -238,6 +256,38 @@ void mergeSplitImages(QTextDocument *doc)
     cursor.endEditBlock();
 }
 
+// Stand-ins for icon themes without "edit-copy" or a check mark.
+void paintCopyGlyph(QPainter &painter, const QRectF &rect, const QColor &color)
+{
+    const qreal unit = rect.width() / 16;
+    painter.save();
+    painter.setPen(QPen(color, std::max<qreal>(1, unit * 1.5)));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(QRectF(rect.left() + unit * 5, rect.top() + unit, unit * 10, unit * 10),
+                            unit, unit);
+    QPainterPath back;
+    back.moveTo(rect.left() + unit * 3, rect.top() + unit * 5);
+    back.lineTo(rect.left() + unit, rect.top() + unit * 5);
+    back.lineTo(rect.left() + unit, rect.top() + unit * 15);
+    back.lineTo(rect.left() + unit * 11, rect.top() + unit * 15);
+    back.lineTo(rect.left() + unit * 11, rect.top() + unit * 13);
+    painter.drawPath(back);
+    painter.restore();
+}
+
+void paintCheckGlyph(QPainter &painter, const QRectF &rect, const QColor &color)
+{
+    const qreal unit = rect.width() / 16;
+    painter.save();
+    painter.setPen(
+            QPen(color, std::max<qreal>(1, unit * 2), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    const QPointF points[] = {{rect.left() + unit * 2, rect.top() + unit * 8.5},
+                              {rect.left() + unit * 6, rect.top() + unit * 12.5},
+                              {rect.left() + unit * 14, rect.top() + unit * 3.5}};
+    painter.drawPolyline(points, 3);
+    painter.restore();
+}
+
 } // namespace
 
 MarkdownView::MarkdownView(QWidget *parent)
@@ -256,6 +306,26 @@ MarkdownView::MarkdownView(QWidget *parent)
                     m_markdown.reset();
                 }
             });
+
+    m_copyIcon = QIcon::fromTheme(QStringLiteral("edit-copy"));
+    m_copiedIcon = QIcon::fromTheme(QStringLiteral("checkmark"),
+                                    QIcon::fromTheme(QStringLiteral("dialog-ok-apply")));
+    m_copiedTimer = new QTimer(this);
+    m_copiedTimer->setSingleShot(true);
+    m_copiedTimer->setInterval(CopiedFeedbackMs);
+    connect(m_copiedTimer, &QTimer::timeout, this, [this] {
+        const int block = std::exchange(m_copiedBlock, -1);
+        for (int i = 0; i < m_codeBlocks.size(); ++i) {
+            if (m_codeBlocks[i].firstBlock == block)
+                updateCopyButton(i);
+        }
+    });
+
+    // Scrolling moves the buttons under a resting mouse pointer.
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this,
+            &MarkdownView::updateHoveredCopyButton);
+    connect(horizontalScrollBar(), &QScrollBar::valueChanged, this,
+            &MarkdownView::updateHoveredCopyButton);
 }
 
 void MarkdownView::setSettings(const Settings::Values &settings)
@@ -496,6 +566,8 @@ void MarkdownView::resizeEvent(QResizeEvent *event)
 
 void MarkdownView::clearStyleCache()
 {
+    setHoveredCopyButton(-1);
+    m_pressedCopyButton = -1;
     m_codeBlocks.clear();
     m_quoteLines.clear();
     m_inlineCode.clear();
@@ -698,6 +770,7 @@ void MarkdownView::applyStyles()
 
     collectImages();
     updatePageMargins(viewport()->width());
+    updateHoveredCopyButton();
 }
 
 void MarkdownView::applyMonoFont(const QList<TextRange> &codeLines)
@@ -773,14 +846,19 @@ void MarkdownView::changeEvent(QEvent *event)
 
 void MarkdownView::paintEvent(QPaintEvent *event)
 {
+    const QPointF offset = documentOffset();
+    const QRectF exposed = event->rect();
     if (!m_codeBlocks.isEmpty() || !m_quoteLines.isEmpty()) {
         QPainter painter(viewport());
-        const QPointF offset(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
-        const QRectF exposed = event->rect();
         paintQuoteBars(painter, offset, exposed);
         paintCodeBlocks(painter, offset, exposed);
     }
     QTextBrowser::paintEvent(event);
+    // Copy buttons go over the text, so a long first line can't hide them.
+    if (!m_codeBlocks.isEmpty()) {
+        QPainter painter(viewport());
+        paintCopyButtons(painter, offset, exposed);
+    }
 }
 
 void MarkdownView::paintQuoteBars(QPainter &painter, const QPointF &offset, const QRectF &exposed)
@@ -810,36 +888,61 @@ void MarkdownView::paintQuoteBars(QPainter &painter, const QPointF &offset, cons
     }
 }
 
-void MarkdownView::paintCodeBlocks(QPainter &painter, const QPointF &offset, const QRectF &exposed)
+std::optional<MarkdownView::CodeBlockGeometry>
+MarkdownView::codeBlockGeometry(const CodeBlockRange &range) const
 {
     QTextDocument *doc = document();
     QAbstractTextDocumentLayout *layout = doc->documentLayout();
+    const QTextBlock firstBlock = doc->findBlockByNumber(range.firstBlock);
+    const QTextBlock lastBlock = doc->findBlockByNumber(range.lastBlock);
+    if (!firstBlock.isValid() || !lastBlock.isValid())
+        return std::nullopt;
+
+    const QRectF first = layout->blockBoundingRect(firstBlock);
+    const QRectF last = layout->blockBoundingRect(lastBlock);
+    const qreal right = std::max<qreal>(layout->documentSize().width(), viewport()->width())
+            - doc->rootFrame()->frameFormat().rightMargin();
+    // The bounding rect starts at the layout position; the block's margins
+    // and indent are applied to the lines inside it.
+    const QTextBlockFormat format = firstBlock.blockFormat();
+    const qreal left = first.left() + format.leftMargin() + format.indent() * doc->indentWidth()
+            - m_codePadding;
+
+    CodeBlockGeometry geometry;
+    geometry.box = QRectF(
+            QPointF(left, first.top() - m_codePadding),
+            QPointF(right - format.rightMargin() + m_codePadding, last.bottom() + m_codePadding));
+    const QTextLayout *textLayout = firstBlock.layout();
+    const qreal lineHeight =
+            textLayout->lineCount() > 0 ? textLayout->lineAt(0).height() : first.height();
+    geometry.firstLine = QRectF(geometry.box.left(), first.top(), geometry.box.width(), lineHeight);
+    const qreal side = std::round(lineHeight * CopyButtonScale);
+    geometry.copyButton =
+            QRectF(geometry.box.right() - m_codePadding / 2 - side,
+                   std::round(geometry.firstLine.center().y() - side / 2), side, side);
+    return geometry;
+}
+
+QPointF MarkdownView::documentOffset() const
+{
+    return {qreal(-horizontalScrollBar()->value()), qreal(-verticalScrollBar()->value())};
+}
+
+void MarkdownView::paintCodeBlocks(QPainter &painter, const QPointF &offset, const QRectF &exposed)
+{
     const QPalette pal = palette();
     const QColor background = paletteMix(pal, CodeBackgroundMix);
     const QColor border = paletteMix(pal, CodeBorderMix);
     const QColor labelColor = paletteMix(pal, LanguageLabelMix);
     const QFont labelFont = scaledFont(font(), LanguageLabelScale);
-    const qreal right = std::max<qreal>(layout->documentSize().width(), viewport()->width())
-            - doc->rootFrame()->frameFormat().rightMargin();
 
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     for (const CodeBlockRange &range : std::as_const(m_codeBlocks)) {
-        const QTextBlock firstBlock = doc->findBlockByNumber(range.firstBlock);
-        const QTextBlock lastBlock = doc->findBlockByNumber(range.lastBlock);
-        if (!firstBlock.isValid() || !lastBlock.isValid())
+        const std::optional<CodeBlockGeometry> geometry = codeBlockGeometry(range);
+        if (!geometry)
             break;
-        const QRectF first = layout->blockBoundingRect(firstBlock);
-        const QRectF last = layout->blockBoundingRect(lastBlock);
-        // The bounding rect starts at the layout position; the block's
-        // margins and indent are applied to the lines inside it.
-        const QTextBlockFormat format = firstBlock.blockFormat();
-        const qreal left = first.left() + format.leftMargin() + format.indent() * doc->indentWidth()
-                - m_codePadding;
-        const QRectF box = QRectF(QPointF(left, first.top() - m_codePadding),
-                                  QPointF(right - format.rightMargin() + m_codePadding,
-                                          last.bottom() + m_codePadding))
-                                   .translated(offset);
+        const QRectF box = geometry->box.translated(offset);
         if (box.top() > exposed.bottom())
             break;
         if (!box.intersects(exposed))
@@ -850,18 +953,246 @@ void MarkdownView::paintCodeBlocks(QPainter &painter, const QPointF &offset, con
         painter.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), CodeBlockRadius,
                                 CodeBlockRadius);
 
-        // Language label, right-aligned on the first line. It is painted
-        // before the text, so a long first line draws over it.
+        // Language label, right-aligned on the first line left of the copy
+        // button. It is painted before the text, so a long first line draws
+        // over it.
         if (!range.language.isEmpty()) {
-            const QTextLayout *textLayout = firstBlock.layout();
-            const qreal lineHeight =
-                    textLayout->lineCount() > 0 ? textLayout->lineAt(0).height() : first.height();
-            const QRectF labelRect(box.left(), first.top() + offset.y(),
-                                   box.width() - m_codePadding, lineHeight);
+            const QRectF line = geometry->firstLine.translated(offset);
+            const qreal labelRight =
+                    geometry->copyButton.translated(offset).left() - m_codePadding / 2;
+            const QRectF labelRect(line.left(), line.top(), labelRight - line.left(),
+                                   line.height());
             painter.setPen(labelColor);
             painter.setFont(labelFont);
             painter.drawText(labelRect, Qt::AlignRight | Qt::AlignVCenter, range.language);
         }
     }
     painter.restore();
+}
+
+void MarkdownView::paintCopyButtons(QPainter &painter, const QPointF &offset, const QRectF &exposed)
+{
+    const QPalette pal = palette();
+    const QColor background = paletteMix(pal, CodeBackgroundMix);
+    const QColor glyphColor = pal.color(QPalette::Text);
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    for (int i = 0; i < m_codeBlocks.size(); ++i) {
+        const std::optional<CodeBlockGeometry> geometry = codeBlockGeometry(m_codeBlocks[i]);
+        if (!geometry)
+            break;
+        if (geometry->box.top() + offset.y() > exposed.bottom())
+            break;
+        const QRectF button = geometry->copyButton.translated(offset);
+        if (!button.intersects(exposed))
+            continue;
+
+        const bool hovered = i == m_hoveredCopyButton;
+        const bool pressed = i == m_pressedCopyButton && hovered;
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(
+                hovered ? paletteMix(pal, pressed ? CopyButtonPressedMix : CopyButtonHoverMix)
+                        : background);
+        painter.drawRoundedRect(button, CopyButtonRadius, CopyButtonRadius);
+
+        const bool copied = m_codeBlocks[i].firstBlock == m_copiedBlock;
+        const QIcon &icon = copied ? m_copiedIcon : m_copyIcon;
+        const qreal inset = std::round(button.width() * CopyButtonIconInset);
+        const QRectF iconRect = button.adjusted(inset, inset, -inset, -inset);
+        painter.setOpacity(hovered || copied ? 1.0 : CopyButtonIdleOpacity);
+        if (!icon.isNull())
+            icon.paint(&painter, iconRect.toRect(), Qt::AlignCenter);
+        else if (copied)
+            paintCheckGlyph(painter, iconRect, glyphColor);
+        else
+            paintCopyGlyph(painter, iconRect, glyphColor);
+        painter.setOpacity(1.0);
+    }
+    painter.restore();
+}
+
+int MarkdownView::copyButtonAt(const QPoint &viewportPos) const
+{
+    const QPointF offset = documentOffset();
+    for (int i = 0; i < m_codeBlocks.size(); ++i) {
+        const std::optional<CodeBlockGeometry> geometry = codeBlockGeometry(m_codeBlocks[i]);
+        if (!geometry || geometry->box.top() + offset.y() > viewportPos.y())
+            break;
+        if (geometry->copyButton.translated(offset).contains(viewportPos))
+            return i;
+    }
+    return -1;
+}
+
+int MarkdownView::codeBlockAt(const QPoint &viewportPos) const
+{
+    const QPointF offset = documentOffset();
+    for (int i = 0; i < m_codeBlocks.size(); ++i) {
+        const std::optional<CodeBlockGeometry> geometry = codeBlockGeometry(m_codeBlocks[i]);
+        if (!geometry || geometry->box.top() + offset.y() > viewportPos.y())
+            break;
+        if (geometry->box.translated(offset).contains(viewportPos))
+            return i;
+    }
+    return -1;
+}
+
+QString MarkdownView::codeBlockText(const CodeBlockRange &range) const
+{
+    QStringList lines;
+    for (int n = range.firstBlock; n <= range.lastBlock; ++n)
+        lines << document()->findBlockByNumber(n).text();
+    // Like QTextDocument::toPlainText().
+    QString text = lines.join(QLatin1Char('\n'));
+    text.replace(QChar::Nbsp, QLatin1Char(' '));
+    text.replace(QChar::LineSeparator, QLatin1Char('\n'));
+    return text;
+}
+
+void MarkdownView::copyCodeBlock(int index)
+{
+    if (index < 0 || index >= m_codeBlocks.size())
+        return;
+    QGuiApplication::clipboard()->setText(codeBlockText(m_codeBlocks[index]));
+
+    // Show a check mark on the button for a moment.
+    const int previous = std::exchange(m_copiedBlock, m_codeBlocks[index].firstBlock);
+    for (int i = 0; i < m_codeBlocks.size(); ++i) {
+        if (m_codeBlocks[i].firstBlock == previous)
+            updateCopyButton(i);
+    }
+    updateCopyButton(index);
+    m_copiedTimer->start();
+}
+
+void MarkdownView::updateCopyButton(int index)
+{
+    if (index < 0 || index >= m_codeBlocks.size())
+        return;
+    if (const std::optional<CodeBlockGeometry> geometry = codeBlockGeometry(m_codeBlocks[index])) {
+        const QRectF button = geometry->copyButton.translated(documentOffset());
+        viewport()->update(button.toAlignedRect().adjusted(-1, -1, 1, 1));
+    }
+}
+
+void MarkdownView::setHoveredCopyButton(int index)
+{
+    if (index == m_hoveredCopyButton)
+        return;
+    updateCopyButton(std::exchange(m_hoveredCopyButton, index));
+    updateCopyButton(index);
+
+    if (index >= 0 && !m_savedCursor) {
+        m_savedCursor = viewport()->cursor();
+        viewport()->setCursor(Qt::PointingHandCursor);
+    } else if (index < 0 && m_savedCursor) {
+        viewport()->setCursor(*m_savedCursor);
+        m_savedCursor.reset();
+    }
+}
+
+void MarkdownView::updateHoveredCopyButton()
+{
+    const QPoint pos = viewport()->mapFromGlobal(QCursor::pos());
+    setHoveredCopyButton(viewport()->rect().contains(pos) ? copyButtonAt(pos) : -1);
+}
+
+void MarkdownView::mouseMoveEvent(QMouseEvent *event)
+{
+    const QPoint pos = event->position().toPoint();
+    if (m_pressedCopyButton >= 0) {
+        // Don't start a selection from a button press.
+        setHoveredCopyButton(copyButtonAt(pos));
+        event->accept();
+        return;
+    }
+    QTextBrowser::mouseMoveEvent(event);
+    setHoveredCopyButton(copyButtonAt(pos));
+    if (m_hoveredCopyButton >= 0)
+        viewport()->setCursor(Qt::PointingHandCursor); // QTextBrowser may reset it
+}
+
+void MarkdownView::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton) {
+        const int index = copyButtonAt(event->position().toPoint());
+        if (index >= 0) {
+            m_pressedCopyButton = index;
+            setHoveredCopyButton(index);
+            updateCopyButton(index);
+            event->accept();
+            return;
+        }
+    }
+    QTextBrowser::mousePressEvent(event);
+}
+
+void MarkdownView::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    // A double click on a button is a second click, not a word selection.
+    if (event->button() == Qt::LeftButton && copyButtonAt(event->position().toPoint()) >= 0) {
+        mousePressEvent(event);
+        return;
+    }
+    QTextBrowser::mouseDoubleClickEvent(event);
+}
+
+void MarkdownView::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton && m_pressedCopyButton >= 0) {
+        const int index = std::exchange(m_pressedCopyButton, -1);
+        updateCopyButton(index);
+        if (copyButtonAt(event->position().toPoint()) == index)
+            copyCodeBlock(index);
+        event->accept();
+        return;
+    }
+    QTextBrowser::mouseReleaseEvent(event);
+}
+
+bool MarkdownView::viewportEvent(QEvent *event)
+{
+    switch (event->type()) {
+    case QEvent::ToolTip: {
+        const auto *help = static_cast<QHelpEvent *>(event);
+        const int index = copyButtonAt(help->pos());
+        if (index < 0)
+            break;
+        const bool copied = m_codeBlocks[index].firstBlock == m_copiedBlock;
+        const QRectF button =
+                codeBlockGeometry(m_codeBlocks[index])->copyButton.translated(documentOffset());
+        QToolTip::showText(help->globalPos(), copied ? tr("Copied") : tr("Copy code"), viewport(),
+                           button.toAlignedRect());
+        return true;
+    }
+    case QEvent::Leave:
+        setHoveredCopyButton(-1);
+        break;
+    default:
+        break;
+    }
+    return QTextBrowser::viewportEvent(event);
+}
+
+void MarkdownView::contextMenuEvent(QContextMenuEvent *event)
+{
+    // QTextEdit takes the menu position in document coordinates.
+    QMenu *menu = createStandardContextMenu(event->pos() - documentOffset().toPoint());
+    const int index = codeBlockAt(event->pos());
+    if (index >= 0) {
+        menu->addSeparator();
+        QAction *copy = menu->addAction(QIcon::fromTheme(QStringLiteral("edit-copy")),
+                                        tr("Copy Code Block"));
+        const int firstBlock = m_codeBlocks[index].firstBlock;
+        connect(copy, &QAction::triggered, this, [this, firstBlock] {
+            // The document may have been reloaded while the menu was open.
+            for (int i = 0; i < m_codeBlocks.size(); ++i) {
+                if (m_codeBlocks[i].firstBlock == firstBlock)
+                    copyCodeBlock(i);
+            }
+        });
+    }
+    menu->exec(event->globalPos());
+    delete menu;
 }

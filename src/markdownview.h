@@ -2,6 +2,8 @@
 
 #include "settings.h"
 
+#include <QCursor>
+#include <QIcon>
 #include <QList>
 #include <QTextBrowser>
 #include <QTextFormat>
@@ -14,7 +16,9 @@
 // blocks have no vertical margins, code has no background and block quotes are
 // only indented. After loading, this view adjusts spacing and heading sizes
 // (relative to the default font) and paints code block boxes with language
-// labels, inline code backgrounds and block quote bars.
+// labels and copy buttons, inline code backgrounds and block quote bars.
+class QTimer;
+
 class MarkdownView : public QTextBrowser
 {
     Q_OBJECT
@@ -43,8 +47,14 @@ signals:
 
 protected:
     void changeEvent(QEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    bool viewportEvent(QEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
 
 private:
@@ -67,6 +77,14 @@ private:
         qreal bottomMargin;
         qreal topOverhang; // extra extent at a quote edge (code box padding)
         qreal bottomOverhang;
+    };
+
+    // Where a code block is drawn, in document coordinates.
+    struct CodeBlockGeometry
+    {
+        QRectF box;
+        QRectF firstLine; // spans the box width
+        QRectF copyButton;
     };
 
     struct TextRange
@@ -101,6 +119,17 @@ private:
     void applyInlineCodeBackground();
     void paintQuoteBars(QPainter &painter, const QPointF &offset, const QRectF &exposed);
     void paintCodeBlocks(QPainter &painter, const QPointF &offset, const QRectF &exposed);
+    void paintCopyButtons(QPainter &painter, const QPointF &offset, const QRectF &exposed);
+
+    std::optional<CodeBlockGeometry> codeBlockGeometry(const CodeBlockRange &range) const;
+    QPointF documentOffset() const;
+    int copyButtonAt(const QPoint &viewportPos) const; // code block index or -1
+    int codeBlockAt(const QPoint &viewportPos) const;  // code block index or -1
+    QString codeBlockText(const CodeBlockRange &range) const;
+    void copyCodeBlock(int index);
+    void setHoveredCopyButton(int index);
+    void updateHoveredCopyButton();
+    void updateCopyButton(int index);
 
     QList<CodeBlockRange> m_codeBlocks;
     QList<QuoteLine> m_quoteLines;
@@ -109,6 +138,13 @@ private:
     Settings::Values m_settings;
     std::optional<QString> m_markdown; // source of the current document, if any
     bool m_updatingDocument = false;
+    int m_hoveredCopyButton = -1; // code block indexes
+    int m_pressedCopyButton = -1;
+    int m_copiedBlock = -1; // first block number of the code block just copied
+    QTimer *m_copiedTimer = nullptr;
+    std::optional<QCursor> m_savedCursor; // viewport cursor before hovering a button
+    QIcon m_copyIcon;
+    QIcon m_copiedIcon;
     int m_zoomSteps = 0;
     int m_wheelDelta = 0; // Ctrl+wheel angle not yet turned into zoom steps
     qreal m_codePadding = 0;
