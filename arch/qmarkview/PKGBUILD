@@ -2,7 +2,7 @@
 
 pkgname=qmarkview-git
 _pkgname=qmarkview
-pkgver=0.1.0.r4.f6b67ba
+pkgver=1.0.0
 pkgrel=1
 pkgdesc='Minimal Markdown viewer built with Qt 6'
 arch=('x86_64' 'aarch64')
