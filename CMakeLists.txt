@@ -79,5 +79,51 @@ if(CLANG_FORMAT_EXECUTABLE)
     )
 endif()
 
+# --- Tests -------------------------------------------------------------------
+
+# Smoke tests: launch the app headless (offscreen) and verify basic behaviour.
+# tests/run-alive.sh passes a GUI scenario when the app is still alive when a
+# short timeout expires, and fails on crashes or unexpected early exits.
+
+enable_testing()
+
+# Keep persisted settings and font caches inside the build tree.
+file(MAKE_DIRECTORY
+    "${CMAKE_CURRENT_BINARY_DIR}/test-config"
+    "${CMAKE_CURRENT_BINARY_DIR}/test-cache")
+set(QMARKVIEW_TEST_ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen"
+    "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-config"
+    "XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-cache")
+set(QMARKVIEW_RUN_ALIVE ${CMAKE_CURRENT_SOURCE_DIR}/tests/run-alive.sh)
+
+add_test(NAME version COMMAND qmarkview --version)
+set_tests_properties(version PROPERTIES
+    PASS_REGULAR_EXPRESSION "[0-9]+\\.[0-9]+\\.[0-9]+"
+    ENVIRONMENT "${QMARKVIEW_TEST_ENVIRONMENT}")
+
+add_test(NAME too-many-arguments COMMAND qmarkview a.md b.md)
+set_tests_properties(too-many-arguments PROPERTIES
+    WILL_FAIL TRUE
+    ENVIRONMENT "${QMARKVIEW_TEST_ENVIRONMENT}")
+
+add_test(NAME open-file
+    COMMAND ${QMARKVIEW_RUN_ALIVE} 3 $<TARGET_FILE:qmarkview>
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/sample.md)
+set_tests_properties(open-file PROPERTIES
+    ENVIRONMENT "${QMARKVIEW_TEST_ENVIRONMENT}")
+
+add_test(NAME stdin
+    COMMAND ${QMARKVIEW_RUN_ALIVE} 3 --stdin
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/sample.md $<TARGET_FILE:qmarkview> -)
+set_tests_properties(stdin PROPERTIES
+    ENVIRONMENT "${QMARKVIEW_TEST_ENVIRONMENT}")
+
+add_test(NAME missing-file
+    COMMAND ${QMARKVIEW_RUN_ALIVE} 3 $<TARGET_FILE:qmarkview>
+            ${CMAKE_CURRENT_BINARY_DIR}/no-such-file.md)
+set_tests_properties(missing-file PROPERTIES
+    ENVIRONMENT "${QMARKVIEW_TEST_ENVIRONMENT}")
+
 install(TARGETS qmarkview RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES data/qmarkview.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
