@@ -1298,9 +1298,11 @@ bool MarkdownView::viewportEvent(QEvent *event)
         const int index = copyButtonAt(help->pos());
         if (index < 0)
             break;
+        const std::optional<CodeBlockGeometry> geometry = codeBlockGeometry(m_codeBlocks[index]);
+        if (!geometry)
+            break;
         const bool copied = m_codeBlocks[index].firstBlock == m_copiedBlock;
-        const QRectF button =
-                codeBlockGeometry(m_codeBlocks[index])->copyButton.translated(documentOffset());
+        const QRectF button = geometry->copyButton.translated(documentOffset());
         QToolTip::showText(help->globalPos(), copied ? tr("Copied") : tr("Copy code"), viewport(),
                            button.toAlignedRect());
         return true;

@@ -382,7 +382,12 @@ void MainWindow::onAnchorClicked(const QUrl &link)
             return;
         }
     }
-    QDesktopServices::openUrl(url);
+    // Hand off only web and mail links; a document must not be able to
+    // launch arbitrary programs or files through the desktop.
+    const QString scheme = url.scheme();
+    if (scheme == QLatin1String("http") || scheme == QLatin1String("https")
+        || scheme == QLatin1String("mailto"))
+        QDesktopServices::openUrl(url);
 }
 
 // --- Standard input ----------------------------------------------------------
@@ -450,6 +455,7 @@ void MainWindow::finishStdin()
         // Nothing was piped in (e.g. stdin is /dev/null when launched from a
         // desktop environment): behave as if no document was given.
         m_source = Source::None;
+        setWindowTitle(QApplication::applicationDisplayName());
         updateActions();
         return;
     }

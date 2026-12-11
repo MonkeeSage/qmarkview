@@ -1,5 +1,6 @@
 #include "settings.h"
 
+#include <QFontDatabase>
 #include <QSettings>
 
 #include <algorithm>
@@ -19,7 +20,12 @@ const QString CodeThemeKey = QStringLiteral("colors/codeTheme");
 
 QString validFont(const QString &description)
 {
-    return Settings::parseFont(description) ? description : QString();
+    // Reject descriptions whose family is not installed, so a font that was
+    // removed since it was saved falls back to the system font.
+    const std::optional<QFont> font = Settings::parseFont(description);
+    if (!font || !QFontDatabase::families().contains(font->family()))
+        return QString();
+    return description;
 }
 
 QString validColor(const QString &name)
