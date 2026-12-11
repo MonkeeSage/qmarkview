@@ -127,3 +127,5 @@ set_tests_properties(missing-file PROPERTIES
 
 install(TARGETS qmarkview RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES data/qmarkview.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/icons/hicolor
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons)

@@ -16,8 +16,7 @@ int main(int argc, char *argv[])
     QApplication::setApplicationDisplayName(QStringLiteral("QMarkView"));
     QApplication::setApplicationVersion(QStringLiteral(QMARKVIEW_VERSION));
     QApplication::setDesktopFileName(QStringLiteral("qmarkview"));
-    QApplication::setWindowIcon(QIcon::fromTheme(
-            QStringLiteral("text-markdown"), QIcon::fromTheme(QStringLiteral("text-x-generic"))));
+    QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("qmarkview")));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
